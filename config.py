@@ -86,6 +86,7 @@ def normalize_lang(lang) -> str:
 # frontend and local dev servers. Override with the CORS_ORIGINS env var.
 _CORS_DEFAULT_ORIGINS = ",".join([
     "https://docagent-v2-frontend-production.up.railway.app",
+    "https://docagent.loggix.com",
     "http://localhost:5173",
     "http://127.0.0.1:5173",
     "http://localhost:8000",
@@ -95,12 +96,12 @@ _cors_origins_raw = os.getenv("CORS_ORIGINS", "").strip() or _CORS_DEFAULT_ORIGI
 CORS_ORIGINS = [o.strip() for o in _cors_origins_raw.split(",") if o.strip()]
 
 # Regex of origins allowed on top of the list. Defaults to any Railway app
-# domain (Railway regenerates subdomains on redeploy). Set to "off" to disable.
+# domain and the branded production frontend. Set to "off" to disable.
 _cors_regex_raw = os.getenv("CORS_ORIGIN_REGEX", "").strip()
 if _cors_regex_raw.lower() in ("off", "false", "none", "disabled"):
     CORS_ORIGIN_REGEX = None
 else:
-    CORS_ORIGIN_REGEX = _cors_regex_raw or r"https://[a-z0-9-]+\.up\.railway\.app"
+    CORS_ORIGIN_REGEX = _cors_regex_raw or r"https://(?:[a-z0-9-]+\.up\.railway\.app|docagent\.loggix\.com)"
 
 # Set to true to allow ANY origin (disables credentials). Use only for debugging.
 CORS_ALLOW_ALL = os.getenv("CORS_ALLOW_ALL", "").strip().lower() in ("true", "1", "yes")
