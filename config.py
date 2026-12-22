@@ -81,6 +81,12 @@ def normalize_lang(lang) -> str:
         code = ""
     return code if code in SUPPORTED_LANGS else DEFAULT_LANG
 
+# IndepHR help desk bridge: when both are set, the widget can hand a chat over
+# to a human agent in IndepHR and relay messages both ways.
+INDEPHR_BASE_URL = os.getenv("INDEPHR_BASE_URL", "https://indephr-app-production.up.railway.app").strip().rstrip("/")
+INDEPHR_INBOX_ID = os.getenv("INDEPHR_INBOX_ID", "4fceccfc-e46e-4ad1-a179-b79207dfef43").strip()
+INDEPHR_ENABLED = bool(INDEPHR_BASE_URL and INDEPHR_INBOX_ID)
+
 # CORS configuration
 # Explicit allowed origins (comma-separated). Defaults cover the production
 # frontend and local dev servers. Override with the CORS_ORIGINS env var.

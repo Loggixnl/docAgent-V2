@@ -241,6 +241,18 @@ class VectorStore:
             if self.is_postgres:
                 conn.rollback()
 
+        # Table 7: Human handoff conversations bridged to IndepHR
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS handoffs (
+            id TEXT PRIMARY KEY,
+            chatbot_id TEXT NOT NULL,
+            conversation_uuid TEXT NOT NULL,
+            session_token TEXT NOT NULL,
+            lang TEXT DEFAULT 'en',
+            created_at TEXT NOT NULL
+        )
+        """)
+
         conn.commit()
         conn.close()
 
@@ -917,6 +929,30 @@ class VectorStore:
             "question_id": question_id,
             "session_id": session_id
         }
+
+    def create_handoff(self, handoff_id, chatbot_id, conversation_uuid, session_token, lang="en"):
+        """Store a human handoff bridged to the IndepHR help desk."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            self._q("""INSERT INTO handoffs (id, chatbot_id, conversation_uuid, session_token, lang, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)"""),
+            (handoff_id, chatbot_id, conversation_uuid, session_token, lang, datetime.now().isoformat())
+        )
+        conn.commit()
+        conn.close()
+
+    def get_handoff(self, handoff_id):
+        """Fetch a stored handoff by id, or None."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            self._q("SELECT id, chatbot_id, conversation_uuid, session_token, lang, created_at FROM handoffs WHERE id = ?"),
+            (handoff_id,)
+        )
+        result = self._row_to_dict(cursor, cursor.fetchone())
+        conn.close()
+        return result
 
     def update_question_response(self, question_id, ai_response, source="", status="ai_answered"):
         """Update the AI response for a question after generation."""

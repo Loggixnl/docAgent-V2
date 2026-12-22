@@ -47,12 +47,20 @@
         en: {
             defaultGreeting: 'Hello! How can I help you with our company policies today?',
             activeAssistant: 'Active Assistant',
+            handoffAgentStatus: 'Human agent',
             closeChat: 'Close chat',
             openChatbot: 'Open chatbot',
             sendMessage: 'Send message',
             inputPlaceholder: 'Ask a question about policies...',
-            contactPillTitle: 'Contact HR / Admin with a specific question or request',
-            contactPill: 'Contact HR / Admin',
+            contactPillTitle: 'Chat with a human agent',
+            contactPill: 'Chat with a human',
+            handoffStart: 'Chat with a human',
+            handoffStarter: 'I would like to chat with a human.',
+            handoffConnecting: 'Connecting you to a human agent...',
+            handoffConnected: 'You are now chatting with a human agent. They will reply here shortly.',
+            handoffAlready: 'You are already chatting with a human agent.',
+            handoffFailed: 'Could not connect you to a human agent right now. Please try again later.',
+            handoffSendFailed: 'Could not send your message. Please try again.',
             inquiryBadge: 'Direct HR Inquiry',
             inquiryTitle: 'Contact HR / Admin Support',
             inquiryDesc: 'Have a specific question, policy exception, or request? Submit directly to the Admin Dashboard for review.',
@@ -80,12 +88,20 @@
         nl: {
             defaultGreeting: 'Hallo! Hoe kan ik je vandaag helpen met ons bedrijfsbeleid?',
             activeAssistant: 'Actieve assistent',
+            handoffAgentStatus: 'Medewerker',
             closeChat: 'Chat sluiten',
             openChatbot: 'Chatbot openen',
             sendMessage: 'Bericht versturen',
             inputPlaceholder: 'Stel een vraag over beleidsregels...',
-            contactPillTitle: 'Contact HR / beheerder met een specifieke vraag of verzoek',
-            contactPill: 'Contact HR / beheerder',
+            contactPillTitle: 'Chat met een medewerker',
+            contactPill: 'Chat met een medewerker',
+            handoffStart: 'Chat met een medewerker',
+            handoffStarter: 'Ik wil graag met een medewerker chatten.',
+            handoffConnecting: 'Je wordt verbonden met een medewerker...',
+            handoffConnected: 'Je chat nu met een medewerker. Je krijgt hier zo snel mogelijk antwoord.',
+            handoffAlready: 'Je chat al met een medewerker.',
+            handoffFailed: 'Kon je nu niet met een medewerker verbinden. Probeer het later opnieuw.',
+            handoffSendFailed: 'Je bericht kon niet verstuurd worden. Probeer het opnieuw.',
             inquiryBadge: 'Directe HR-vraag',
             inquiryTitle: 'Contact HR / beheerdersondersteuning',
             inquiryDesc: 'Een specifieke vraag, beleidsuitzondering of verzoek? Dien het direct in bij het beheerdersdashboard voor beoordeling.',
@@ -137,7 +153,11 @@
         chatHistory: [],
         isOpen: false,
         isTyping: false,
-        hasGreeted: false
+        hasGreeted: false,
+        handoffId: null,
+        handoffStarting: false,
+        handoffSeen: {},
+        handoffTimer: null
     };
 
     // Helper to escape HTML to prevent XSS
@@ -810,6 +830,28 @@
             transform: scale(1.15);
         }
 
+        /* Human handoff button inside an agent bubble */
+        .docagent-widget-handoff-btn {
+            margin-top: 10px;
+            padding: 8px 14px;
+            border: none;
+            border-radius: 8px;
+            background: linear-gradient(135deg, ${themeColor} 0%, rgba(30, 90, 100, 0.95) 100%);
+            color: #ffffff;
+            font-family: inherit;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: opacity 0.2s ease;
+        }
+
+        .docagent-widget-handoff-btn:hover {
+            opacity: 0.88;
+        }
+
         /* Inquiry View Interface (Direct Admin Contact Form) */
         .docagent-widget-inquiry-view {
             flex: 1;
@@ -1215,7 +1257,7 @@
             // 2. Header
             const statusEl = panel.querySelector('.docagent-widget-header-status');
             if (statusEl) {
-                statusEl.innerHTML = '<span class="docagent-widget-header-dot"></span> ' + t('activeAssistant');
+                statusEl.innerHTML = '<span class="docagent-widget-header-dot"></span> ' + t(state.handoffId ? 'handoffAgentStatus' : 'activeAssistant');
             }
             const closeBtn = panel.querySelector('.docagent-widget-header-close');
             if (closeBtn) closeBtn.title = t('closeChat');
@@ -1398,6 +1440,97 @@
             if (el) el.remove();
         }
 
+        // 5b. Human handoff (bridged to the IndepHR help desk)
+        function appendHandoffSuggestion() {
+            if (state.handoffId) return;
+
+            const msgWrapper = document.createElement('div');
+            msgWrapper.className = 'docagent-widget-msg docagent-widget-msg-agent';
+
+            const avatar = document.createElement('div');
+            avatar.className = 'docagent-widget-msg-avatar';
+            avatar.innerHTML = SVGS.support;
+
+            const bubble = document.createElement('div');
+            bubble.className = 'docagent-widget-msg-bubble';
+
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'docagent-widget-handoff-btn';
+            btn.textContent = t('handoffStart');
+            btn.addEventListener('click', function () { startHumanHandoff(); });
+
+            bubble.appendChild(btn);
+            msgWrapper.appendChild(avatar);
+            msgWrapper.appendChild(bubble);
+            chatHistoryEl.appendChild(msgWrapper);
+            chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+        }
+
+        async function startHumanHandoff() {
+            if (state.handoffId) {
+                appendMessage('agent', t('handoffAlready'));
+                return;
+            }
+            if (state.handoffStarting) return;
+            state.handoffStarting = true;
+
+            const lastUserMsg = state.chatHistory.slice().reverse().find(function (m) {
+                return m.role === 'user' && m.text;
+            });
+            const firstMessage = lastUserMsg ? lastUserMsg.text : t('handoffStarter');
+
+            appendMessage('agent', t('handoffConnecting'));
+
+            try {
+                const response = await fetch(`${apiUrl}/api/handoff/start`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        chatbot_id: chatbotId,
+                        message: firstMessage,
+                        lang: lang
+                    })
+                });
+                if (!response.ok) throw new Error('Handoff start failed: ' + response.status);
+                const data = await response.json();
+                state.handoffId = data.handoff_id;
+                refreshTranslations();
+                startHandoffPolling();
+                // Poll immediately so the help desk's connected message shows now.
+                pollHandoff();
+            } catch (error) {
+                console.error('Handoff error:', error);
+                appendMessage('agent', t('handoffFailed'));
+            } finally {
+                state.handoffStarting = false;
+            }
+        }
+
+        function startHandoffPolling() {
+            if (state.handoffTimer) return;
+            state.handoffTimer = setInterval(pollHandoff, 3000);
+        }
+
+        async function pollHandoff() {
+            if (!state.handoffId) return;
+            try {
+                const response = await fetch(`${apiUrl}/api/handoff/poll?handoff_id=${encodeURIComponent(state.handoffId)}`);
+                if (!response.ok) return;
+                const data = await response.json();
+                (data.messages || []).forEach(function (msg) {
+                    const key = String(msg.uuid || '');
+                    if (!key || state.handoffSeen[key]) return;
+                    state.handoffSeen[key] = true;
+                    appendMessage('agent', msg.content);
+                });
+            } catch (error) {
+                console.error('Handoff poll error:', error);
+            }
+        }
+
         // 6. Action handlers
         let closeTimeout = null;
         function toggleChat(forceOpen = null) {
@@ -1449,6 +1582,24 @@
             appendMessage('user', text);
             state.chatHistory.push({ role: 'user', text: text });
 
+            // Route to the human agent once a handoff is active.
+            if (state.handoffId) {
+                try {
+                    const response = await fetch(`${apiUrl}/api/handoff/message`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json'
+                        },
+                        body: JSON.stringify({ handoff_id: state.handoffId, message: text })
+                    });
+                    if (!response.ok) appendMessage('agent', t('handoffSendFailed'));
+                } catch (error) {
+                    console.error('Handoff send error:', error);
+                    appendMessage('agent', t('handoffSendFailed'));
+                }
+                return;
+            }
+
             // Show typing indicator
             state.isTyping = true;
             const typingId = appendTypingIndicator();
@@ -1474,6 +1625,7 @@
                     const data = await response.json();
                     appendMessage('agent', data.answer, data.context);
                     state.chatHistory.push({ role: 'model', text: data.answer });
+                    if (data.suggest_human) appendHandoffSuggestion();
                 } else {
                     appendMessage('agent', t('errChat'));
                 }
@@ -1586,7 +1738,7 @@
         launcher.addEventListener('click', () => toggleChat());
         closeBtnEl.addEventListener('click', () => toggleChat(false));
 
-        pillBtnEl.addEventListener('click', openInquiryView);
+        pillBtnEl.addEventListener('click', startHumanHandoff);
         inquiryCancelBtn.addEventListener('click', closeInquiryView);
         inquirySubmitBtn.addEventListener('click', handleSendInquiry);
 

@@ -19,6 +19,7 @@ from vector_store import VectorStore
 import document_processor
 import ai_agent
 import email_service
+import indephr_bridge
 
 # Initialize FastAPI App
 app = FastAPI(
@@ -48,7 +49,7 @@ else:
 # The embeddable widget is served from arbitrary customer websites, so its
 # public endpoints must accept any origin. Registered after CORSMiddleware
 # so it runs first (outermost) and handles those preflights itself.
-WIDGET_PUBLIC_PATH_PREFIXES = ("/api/chat", "/api/widget/")
+WIDGET_PUBLIC_PATH_PREFIXES = ("/api/chat", "/api/widget/", "/api/handoff/")
 
 @app.middleware("http")
 async def widget_public_cors(request: Request, call_next):
@@ -128,6 +129,15 @@ class WidgetInquiryRequest(BaseModel):
     title: str
     description: str
     lang: Optional[str] = "en"  # en | nl
+
+class HandoffStartRequest(BaseModel):
+    chatbot_id: Optional[str] = "default"
+    message: str
+    lang: Optional[str] = "en"  # en | nl
+
+class HandoffMessageRequest(BaseModel):
+    handoff_id: str
+    message: str
 
 class ForgotPasswordRequest(BaseModel):
     email: str
@@ -1029,6 +1039,7 @@ async def chat_with_agent(
         answer = ""
         context = []
         source_info = ""
+        suggest_human = False
 
         if pleasantry:
             answer = pleasantry
@@ -1051,6 +1062,7 @@ async def chat_with_agent(
                     answer = backend_i18n.msg(lang, "chat.refusal")
                     context = []
                     source_info = ""
+                    suggest_human = True
                 else:
                     answer = ai_agent.generate_answer(
                         query=query,
@@ -1074,6 +1086,7 @@ async def chat_with_agent(
                     ):
                         context = []
                         source_info = ""
+                        suggest_human = True
                     else:
                         context = matches
                         source_info = ", ".join(set(m["filename"] for m in matches))
@@ -1109,7 +1122,8 @@ async def chat_with_agent(
             "context": context,
             "question_type": question_type,
             "question_id": question_id,
-            "session_id": chat_session_id
+            "session_id": chat_session_id,
+            "suggest_human": suggest_human
         }
 
     except Exception as e:
@@ -1311,6 +1325,61 @@ def submit_widget_inquiry(request: WidgetInquiryRequest):
             status_code=500,
             detail=backend_i18n.msg(lang, "widget.submit_failed", error=str(e))
         )
+
+# ============================================================
+# HUMAN HANDOFF BRIDGE (IndepHR help desk)
+# ============================================================
+
+@app.post("/api/handoff/start")
+def start_human_handoff(request: HandoffStartRequest):
+    """Open an IndepHR conversation for this visitor and remember it for relaying."""
+    lang = backend_i18n.normalize_lang(request.lang)
+    chatbot_id = request.chatbot_id or "default"
+    if not vector_db.validate_chatbot_id(chatbot_id):
+        raise HTTPException(status_code=404, detail=backend_i18n.msg(lang, "widget.chatbot_not_found"))
+
+    message = (request.message or "").strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Message is required.")
+
+    try:
+        conversation_uuid, session_token = indephr_bridge.start_conversation(message[:5000], lang)
+    except indephr_bridge.IndepHRBridgeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    handoff_id = "ho_" + str(uuid.uuid4())[:12]
+    vector_db.create_handoff(handoff_id, chatbot_id, conversation_uuid, session_token, lang)
+    return {"handoff_id": handoff_id, "conversation_uuid": conversation_uuid}
+
+@app.post("/api/handoff/message")
+def send_handoff_message(request: HandoffMessageRequest):
+    """Relay a visitor message to the human agent in IndepHR."""
+    handoff = vector_db.get_handoff(request.handoff_id)
+    if not handoff:
+        raise HTTPException(status_code=404, detail="Handoff not found.")
+
+    message = (request.message or "").strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Message is required.")
+
+    try:
+        indephr_bridge.send_message(handoff["conversation_uuid"], handoff["session_token"], message[:5000])
+    except indephr_bridge.IndepHRBridgeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return {"success": True}
+
+@app.get("/api/handoff/poll")
+def poll_handoff(handoff_id: str = Query(...)):
+    """Return human agent messages from the IndepHR conversation."""
+    handoff = vector_db.get_handoff(handoff_id)
+    if not handoff:
+        raise HTTPException(status_code=404, detail="Handoff not found.")
+
+    try:
+        messages = indephr_bridge.fetch_agent_messages(handoff["conversation_uuid"], handoff["session_token"])
+    except indephr_bridge.IndepHRBridgeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return {"messages": messages}
 
 # ============================================================
 # Serve Frontend & Static Assets
